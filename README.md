@@ -1801,7 +1801,7 @@ Find the **first** step whose output was wrong, and fix that one. Later errors a
 
 | You see | Likely cause | Fix |
 |---|---|---|
-| `cannot stat 'build/bzImage'` or `'build/initramfs.gz'` | The kernel or the archive is missing | Finish Episodes 5 and 7 |
+| `No such file or directory` for `build/bzImage` or `build/initramfs.gz` | The kernel or the archive is missing | Finish Episodes 5 and 7 |
 | `Stage 2: no Linux kernel found` | The kernel is not where Stage 2 looks | Compare the `dd` lines and `KERNEL_LBA` |
 | `Stage 2: disk read failed` | A sector number or the request form is wrong | Compare `packet` and `read_disk` |
 | `Unable to mount root fs` | The kernel did not get the archive | Compare the lines for `0x218` and `0x21C` |
