@@ -1454,8 +1454,22 @@ You should see a GRUB menu with **Tiny Linux** on it. Press `Enter` or wait five
 
 ### Experiments
 
+After you change `grub.cfg`, run `bash scripts/make-iso.sh` again. The menu is inside the ISO.
+
 1. Change the menu title and add your name.
-2. Add a second `menuentry` with `quiet` at the end of its `linux` line, for a start with fewer kernel messages.
+2. **Look around before Linux starts.** Press `c` in the menu to get a GRUB command line. Try `ls /boot/` and `cat /boot/grub/grub.cfg`. `Esc` takes you back to the menu.
+3. **Change the entry for one start.** Press `e` in the menu, add ` quiet` at the end of the `linux` line, and press `Ctrl+X`. Linux starts with fewer messages. The next start is normal again.
+4. **Add a second entry.** Put this at the end of `grub.cfg`:
+
+   ```text
+   menuentry "Tiny Linux (quiet)" {
+       linux  /boot/bzImage console=ttyS0 console=tty0 quiet
+       initrd /boot/initramfs.gz
+   }
+   ```
+
+5. **Forget the archive.** Delete the `initrd` line from the first entry and start it. You get the `Unable to mount root fs` panic from Episode 5. Put the line back.
+6. **Swap the consoles.** Change the order to `console=tty0 console=ttyS0`. The kernel messages appear in the window, but the shell doesn't, because it is on the serial port now. Change the order back.
 
 ✅ **Checkpoint:** you boot from the GRUB menu to your own shell. You built a Linux system! 🎉
 
