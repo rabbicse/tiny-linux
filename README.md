@@ -17,6 +17,7 @@ You need a 64-bit Intel or AMD PC running **Ubuntu Desktop**. You don't need any
 | [6](#episode-6-write-the-first-program-linux-runs) | `/init`, the first program Linux runs, in C | `I am PID 1` |
 | [7](#episode-7-add-a-shell) | A working command line | `ls`, `ps` and `cat` work |
 | [8](#episode-8-make-a-bootable-iso) | A bootable CD image with a boot menu | Your Linux in any virtual machine |
+| [9](#episode-9-bonus-boot-linux-with-your-own-bootloader) (bonus) | A bootloader that starts Linux | Your shell, without GRUB |
 
 There is also a [troubleshooting table](#troubleshooting) and a [glossary](#glossary).
 
@@ -25,9 +26,9 @@ There is also a [troubleshooting table](#troubleshooting) and a [glossary](#glos
 Mostly, and it's worth being clear about which parts:
 
 - **Episodes 1–4 are all yours.** You write every byte that runs after the BIOS. This is how you learn what a computer does when it starts.
-- **Episodes 5–8 use the real Linux kernel.** It is millions of lines written by thousands of people, so you compile it instead of writing it. You then build the system around it.
+- **Episodes 5–9 use the real Linux kernel.** It is millions of lines written by thousands of people, so you compile it instead of writing it. You then build the system around it.
 
-Your bootloader from Episodes 1–4 does not load Linux. Loading Linux means following a long list of rules called the *Linux boot protocol*, so from Episode 8 a standard bootloader named GRUB does that job. After Episode 4 you will understand what GRUB is doing for you.
+Your bootloader from Episodes 1–4 does not load Linux. Loading Linux means following a list of rules called the *Linux boot protocol*. In Episode 8, a standard bootloader named GRUB does that job. In the bonus Episode 9, you do it yourself.
 
 ### The map
 
@@ -1432,17 +1433,329 @@ You should see a GRUB menu with **Tiny Linux** on it. Press `Enter` or wait five
 
 ---
 
+## Episode 9 (bonus): Boot Linux with your own bootloader
+
+**Goal:** replace GRUB with your own code, from the first sector to the kernel.
+
+This is the hardest episode. Finish Episodes 2, 5 and 7 first. `build/` must contain `bzImage` and `initramfs.gz`.
+
+### The idea
+
+A bootloader for Linux has four jobs:
+
+1. Load the kernel into memory.
+2. Load the initramfs into memory.
+3. Fill in a table of settings, so the kernel knows where everything is.
+4. Jump to the kernel.
+
+The rules for this are called the **Linux boot protocol**.
+
+A `bzImage` file has two parts. The first is a small 16-bit program that starts in real mode, just like your Stage 2. The second is the large compressed kernel.
+
+You may be surprised that we don't switch to 32-bit or 64-bit mode here. The kernel's small 16-bit part does that itself, in the same way you did in Episodes 3 and 4.
+
+```text
+Disk (sectors)                        Memory
+0      Stage 1                 ──►    0x7C00
+1      Stage 2                 ──►    0x8000
+64     kernel, 16-bit part     ──►    0x10000
+       kernel, the rest        ──►    0x100000    (1 MB)
+after  initramfs.gz            ──►    0x8000000   (128 MB)
+```
+
+There is one problem. In real mode, we can reach only about 1 MB of memory, and the kernel is much bigger. So we load a small piece into a buffer, and ask the BIOS to copy it to high memory. Then we do the next piece, until everything is there.
+
+### Write it
+
+Stage 1 doesn't change. It loads whatever is in sectors 1 to 8, so we can give it a new Stage 2.
+
+**Create `bootloader/stage2-linux.asm`**
+
+```asm
+[BITS 16]
+[ORG 0x8000]
+
+; The script passes in KERNEL_LBA, KERNEL_SECTORS, INITRD_LBA and INITRD_BYTES.
+
+SETUP_SEG    equ 0x1000         ; The kernel's 16-bit part goes to 0x10000.
+BUFFER_SEG   equ 0x2000         ; Each piece lands at 0x20000 first.
+CMDLINE      equ 0xE000         ; Our options for Linux go to 0x1E000.
+KERNEL_ADDR  equ 0x100000       ; The rest of the kernel goes to 1 MB.
+INITRD_ADDR  equ 0x8000000      ; The archive goes to 128 MB.
+PIECE        equ 64             ; Load 64 sectors (32 KB) at a time.
+
+start:
+    mov [drive], dl             ; The BIOS drive number, from Stage 1
+
+    ; 1. Load the kernel's 16-bit part. It never needs more than 65 sectors.
+    mov si, msg_kernel
+    call print
+    mov word [packet.count], 65
+    mov word [packet.segment], SETUP_SEG
+    mov dword [packet.lba], KERNEL_LBA
+    call read_disk
+
+    mov ax, SETUP_SEG
+    mov es, ax
+    mov si, msg_no_kernel
+    cmp dword [es:0x202], 'HdrS'    ; Every Linux kernel has this mark.
+    jne fail
+
+    ; 2. Load the rest of the kernel to 1 MB.
+    movzx eax, byte [es:0x1F1]      ; Length of the 16-bit part, minus 1
+    inc eax
+    mov dword [left], KERNEL_SECTORS
+    sub [left], eax
+    add eax, KERNEL_LBA
+    mov [packet.lba], eax
+    mov dword [dest], KERNEL_ADDR
+    call load_high
+
+    ; 3. Load the archive to 128 MB.
+    mov si, msg_initrd
+    call print
+    mov dword [left], (INITRD_BYTES + 511) / 512
+    mov dword [packet.lba], INITRD_LBA
+    mov dword [dest], INITRD_ADDR
+    call load_high
+
+    ; 4. Fill in the kernel's settings table.
+    mov ax, SETUP_SEG
+    mov es, ax
+    mov byte  [es:0x210], 0xFF          ; "I am an unknown bootloader."
+    or  byte  [es:0x211], 0x80          ; "You may use the memory..."
+    mov word  [es:0x224], CMDLINE - 0x200   ; "...up to this point."
+    mov dword [es:0x218], INITRD_ADDR   ; Where the archive is
+    mov dword [es:0x21C], INITRD_BYTES  ; How long it is
+    mov dword [es:0x228], SETUP_SEG * 16 + CMDLINE  ; Where our options are
+
+    mov si, cmdline                     ; Copy the options there.
+    mov di, CMDLINE
+    mov cx, cmdline_end - cmdline
+    rep movsb
+
+    mov si, msg_jump
+    call print
+
+    ; 5. Jump into the kernel.
+    cli
+    mov ax, SETUP_SEG
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov sp, CMDLINE
+    jmp (SETUP_SEG + 0x20):0            ; Skip the first 512 bytes.
+
+; Load [left] sectors to the high address [dest], one piece at a time.
+load_high:
+    mov word [packet.segment], BUFFER_SEG
+.next:
+    mov eax, [left]
+    test eax, eax
+    jz .done
+    cmp eax, PIECE
+    jbe .size_ok
+    mov eax, PIECE
+.size_ok:
+    mov [packet.count], ax
+    mov [size], eax
+    call read_disk              ; Disk -> buffer
+
+    mov eax, [dest]             ; Write the address into the copy table.
+    mov [copy_to.low], ax
+    shr eax, 16
+    mov [copy_to.middle], al
+    mov [copy_to.high], ah
+
+    xor ax, ax                  ; Buffer -> high memory
+    mov es, ax
+    mov si, copy_table
+    mov cx, [size]
+    shl cx, 8                   ; 1 sector = 256 words
+    mov ah, 0x87                ; BIOS function 0x87: copy to high memory
+    int 0x15
+    mov si, msg_copy_error
+    jc fail
+
+    mov eax, [size]             ; Move on to the next piece.
+    sub [left], eax
+    add [packet.lba], eax
+    shl eax, 9                  ; 1 sector = 512 bytes
+    add [dest], eax
+
+    mov si, msg_dot
+    call print
+    jmp .next
+.done:
+    ret
+
+read_disk:
+    mov si, packet
+    mov ah, 0x42
+    mov dl, [drive]
+    int 0x13
+    mov si, msg_disk_error
+    jc fail
+    ret
+
+fail:                           ; Print the message in SI and stop.
+    call print
+.hang:
+    cli
+    hlt
+    jmp .hang
+
+print:
+    lodsb
+    test al, al
+    jz .done
+    out 0xE9, al
+    mov ah, 0x0E
+    mov bx, 0x0007
+    push si
+    int 0x10
+    pop si
+    jmp print
+.done:
+    ret
+
+cmdline db 'console=ttyS0 console=tty0', 0
+cmdline_end:
+
+msg_kernel     db 'Loading the kernel', 0
+msg_initrd     db 13, 10, 'Loading the archive', 0
+msg_jump       db 13, 10, 'Starting Linux!', 13, 10, 0
+msg_dot        db '.', 0
+msg_no_kernel  db 13, 10, 'Stage 2: no Linux kernel found', 13, 10, 0
+msg_disk_error db 13, 10, 'Stage 2: disk read failed', 13, 10, 0
+msg_copy_error db 13, 10, 'Stage 2: copy to high memory failed', 13, 10, 0
+
+drive db 0
+left  dd 0                      ; Sectors still to load
+size  dd 0                      ; Sectors in this piece
+dest  dd 0                      ; Where this piece goes
+
+align 4, db 0
+packet:                         ; The request form from Episode 2
+    db 0x10, 0
+.count:   dw 0
+.offset:  dw 0
+.segment: dw 0
+.lba:     dq 0
+
+align 8, db 0
+copy_table:                     ; A small GDT for BIOS function 0x87
+    dq 0, 0                     ; Used by the BIOS
+    dw 0xFFFF, 0x0000           ; Copy from: 0x20000, our buffer
+    db 0x02, 10010011b, 0, 0
+copy_to:                        ; Copy to: filled in by load_high
+    dw 0xFFFF
+.low:    dw 0
+.middle: db 0
+    db 10010011b, 0
+.high:   db 0
+    dq 0, 0                     ; Used by the BIOS
+
+times 4096 - ($ - $$) db 0
+```
+
+This script works out where everything goes on the disk, and passes the numbers to NASM with `-D`.
+
+**Create `scripts/run-disk.sh`**
+
+```bash
+#!/usr/bin/env bash
+# Put our bootloader, the kernel and the initramfs on one disk, and boot it.
+set -e
+
+DISK=build/linux-disk.img
+KERNEL=build/bzImage
+INITRD=build/initramfs.gz
+
+# Work out where everything goes, in sectors of 512 bytes.
+KERNEL_LBA=64
+KERNEL_SECTORS=$(( ($(stat -c %s "$KERNEL") + 511) / 512 ))
+INITRD_LBA=$(( KERNEL_LBA + KERNEL_SECTORS ))
+INITRD_BYTES=$(stat -c %s "$INITRD")
+
+nasm -f bin bootloader/stage1.asm -o build/stage1.bin
+nasm -f bin bootloader/stage2-linux.asm -o build/stage2-linux.bin \
+  -D KERNEL_LBA=$KERNEL_LBA -D KERNEL_SECTORS=$KERNEL_SECTORS \
+  -D INITRD_LBA=$INITRD_LBA -D INITRD_BYTES=$INITRD_BYTES
+
+truncate -s 64M "$DISK"
+dd if=build/stage1.bin       of="$DISK" bs=512 seek=0 conv=notrunc status=none
+dd if=build/stage2-linux.bin of="$DISK" bs=512 seek=1 conv=notrunc status=none
+dd if="$KERNEL" of="$DISK" bs=512 seek=$KERNEL_LBA conv=notrunc status=none
+dd if="$INITRD" of="$DISK" bs=512 seek=$INITRD_LBA conv=notrunc status=none
+
+qemu-system-x86_64 -m 512M -drive format=raw,file="$DISK" -nic none -no-reboot "$@"
+```
+
+### Run it
+
+```bash
+bash scripts/run-disk.sh
+```
+
+First you see your own messages, with one dot for every piece:
+
+```text
+Loading the kernel..........
+Loading the archive..........
+Starting Linux!
+```
+
+Then the kernel messages scroll past, and your shell appears in the window. Type `poweroff -f` to switch off.
+
+🎉 There is no GRUB and no `-kernel` option this time. Apart from the BIOS, your own code did everything until Linux took over.
+
+### How it works
+
+**`HdrS`** is a mark inside every Linux kernel, at position `0x202`. We check it before we go on, so that we never jump into something that isn't a kernel.
+
+**`load_high`** repeats three steps: read 32 KB from the disk into the buffer, copy it to high memory with BIOS function `0x87`, and move all the addresses forward.
+
+**The settings table** is inside the kernel's 16-bit part. These are the entries we fill in:
+
+| Position | What we write |
+|---|---|
+| `0x210` | The bootloader's ID. `0xFF` means "not a known one". |
+| `0x211` and `0x224` | Which memory the 16-bit part may use while it works |
+| `0x218` and `0x21C` | The address and length of the initramfs |
+| `0x228` | The address of our options, such as `console=tty0` |
+
+**The final jump** goes to `0x1020:0`, which is address `0x10200`. That is 512 bytes after the start of the kernel, where its first instruction is.
+
+| In QEMU | In GRUB | In your bootloader |
+|---|---|---|
+| `-kernel` | `linux` | Steps 1 and 2 in `stage2-linux.asm` |
+| `-initrd` | `initrd` | Step 3 |
+| `-append` | The words after the kernel's name | `cmdline` |
+
+### Experiments
+
+1. Change the options in `cmdline`: add `quiet` after `console=tty0`, and compare the start.
+2. **Break it:** change `[es:0x21C], INITRD_BYTES` to `[es:0x21C], 0`. The kernel thinks there is no archive, and you meet the panic from Episode 5 again.
+3. **Break it:** in the script, change `seek=$KERNEL_LBA` to `seek=65`. Your bootloader looks in the wrong place and prints `no Linux kernel found`.
+
+✅ **Checkpoint:** you reach your shell through your own bootloader.
+
+---
+
 ## Where to go next
 
 - **Keep files after a reboot:** create a virtual disk, format it as ext4, and mount it from `/init`.
 - **Add networking:** give QEMU a network card, and use BusyBox's `ip` and `udhcpc` commands.
 - **Shrink the kernel:** turn off options you don't need in `make menuconfig`, and see how small `bzImage` gets.
-- **Boot Linux with your own bootloader:** hard, but you have the basics. Start with the [Linux x86 boot protocol](https://docs.kernel.org/arch/x86/boot.html).
 
 Good places to read more:
 
 - [OSDev Wiki](https://wiki.osdev.org/), for Episodes 1–4
 - [Linux kernel documentation](https://docs.kernel.org/), for Episodes 5–8
+- [Linux x86 boot protocol](https://docs.kernel.org/arch/x86/boot.html), for Episode 9
 - [Linux From Scratch](https://www.linuxfromscratch.org/), to build a full system from source code
 
 ---
@@ -1483,6 +1796,15 @@ Find the **first** step whose output was wrong, and fix that one. Later errors a
 | `Attempted to kill init!` | `/init` exited | Keep its endless loop |
 | The kernel boots, but there is no welcome text | Output went to another console | Use `console=ttyS0` with `-serial stdio` or `-nographic`. In `grub.cfg`, put `console=tty0` last. |
 | The virtual machine finds no operating system | It uses UEFI | Change its firmware type to BIOS |
+
+### Episode 9: your bootloader and Linux
+
+| You see | Likely cause | Fix |
+|---|---|---|
+| `cannot stat 'build/bzImage'` or `'build/initramfs.gz'` | The kernel or the archive is missing | Finish Episodes 5 and 7 |
+| `Stage 2: no Linux kernel found` | The kernel is not where Stage 2 looks | Compare the `dd` lines and `KERNEL_LBA` |
+| `Stage 2: disk read failed` | A sector number or the request form is wrong | Compare `packet` and `read_disk` |
+| `Unable to mount root fs` | The kernel did not get the archive | Compare the lines for `0x218` and `0x21C` |
 
 ### How to leave QEMU
 
@@ -1525,7 +1847,7 @@ Find the **first** step whose output was wrong, and fix that one. Later errors a
 
 ## About this repository
 
-The code in [`linux-os/`](linux-os/) is the finished project after [Episode 8](#episode-8-make-a-bootable-iso). The Medium articles and video scripts are in [`docs/`](docs/). The `build` folder is not included, because the scripts create everything in it. If you clone this repository, use `linux-os/` as your project folder in place of `~/my-linux`, and create any folders from Episode 0 that are missing.
+The code in [`linux-os/`](linux-os/) is the finished project after [Episode 9](#episode-9-bonus-boot-linux-with-your-own-bootloader). The Medium articles and video scripts are in [`docs/`](docs/). The `build` folder is not included, because you create everything in it: the kernel and its tool in [Episode 5](#episode-5-compile-the-linux-kernel), and the rest with the scripts. If you clone this repository, use `linux-os/` as your project folder in place of `~/my-linux`, and create any folders from Episode 0 that are missing.
 
 ## License
 

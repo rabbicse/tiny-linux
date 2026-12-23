@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This repository is a beginner course on building a small Linux system, for students on Ubuntu Desktop.
 
-- `README.md` is the full course (Episodes 0-8) and the source of truth for all code.
+- `README.md` is the full course (Episodes 0-9) and the source of truth for all code.
 - `docs/episode-N/` holds the Medium article, video script and screenshot for an episode. The code in them must stay identical to the README, except that video scripts leave out comments.
-- `linux-os/` is the course project after Episode 8: the bootloader stages, `init/init.c` (PID 1), `rootfs/` (archive list and GRUB menu) and `scripts/`. `bootloader/boot.asm` is the Episode 1 boot sector. The kernel source stays outside the repository, in `~/kernel-src/linux-7.4`.
+- `linux-os/` is the course project after Episode 9: the bootloader stages, `init/init.c` (PID 1), `rootfs/` (archive list and GRUB menu) and `scripts/`. `bootloader/boot.asm` is the Episode 1 boot sector. The kernel source stays outside the repository, in `~/kernel-src/linux-7.4`.
 - `linux-os/build/` is generated and ignored by git. `bzImage` and `gen_init_cpio` must be copied into it from the compiled kernel source (README, Episode 5).
 
 Course text uses Vim for editing and Ubuntu Desktop instructions only.
@@ -20,6 +20,7 @@ There is no Makefile or test suite. From `linux-os/`:
 ```sh
 bash scripts/run-boot.sh    # build and boot the two-stage bootloader
 bash scripts/run-linux.sh   # build /init and the initramfs, boot them with the kernel
+bash scripts/run-disk.sh    # boot the last kernel and initramfs with our own bootloader
 bash scripts/make-iso.sh    # pack the last build into build/tiny-linux.iso
 ```
 
