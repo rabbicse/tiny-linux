@@ -1346,8 +1346,36 @@ poweroff -f
 
 1. Type `exit`. The shell ends and a new one appears, because of your loop.
 2. Run `ps` and find PID 1. It is your program.
-3. Write a small C program, compile it with `-static`, add a `file` line for it, and run it inside your Linux.
-4. **Read the kernel messages again.** They scroll past quickly at startup, but the kernel keeps them in memory. Run `dmesg` inside your Linux to print them, or `dmesg | more` to read one page at a time (`Space` shows the next page, `q` quits). For a clean start without them, add `quiet` after `console=ttyS0` in `scripts/run-linux.sh`. `dmesg` still works.
+3. **Try to kill PID 1.** Run `kill -9 1`. Nothing happens, because the kernel protects PID 1.
+4. **Add your own command.** Create `init/hello.c`:
+
+   ```c
+   #include <stdio.h>
+   #include <unistd.h>
+
+   int main(void)
+   {
+       printf("Hello! I am PID %d\n", getpid());
+       printf("My parent is PID %d\n", getppid());
+       return 0;
+   }
+   ```
+
+   Compile it:
+
+   ```bash
+   gcc -static -O2 -o build/hello init/hello.c
+   ```
+
+   Add this line at the end of `rootfs/files.txt`:
+
+   ```text
+   file  /bin/hello    build/hello 0755 0 0
+   ```
+
+   Boot, and type `hello`. Then type `echo $$`, which prints the PID of the shell. It is the parent of your program.
+5. **Break the one rule again.** In `init.c`, delete the line `for (;;)` but keep `start_shell();`. Boot and type `exit`: the kernel panics with `Attempted to kill init!`. Put the line back.
+6. **Read the kernel messages again.** They scroll past quickly at startup, but the kernel keeps them in memory. Run `dmesg` inside your Linux to print them, or `dmesg | more` to read one page at a time (`Space` shows the next page, `q` quits). For a clean start without them, add `quiet` after `console=ttyS0` in `scripts/run-linux.sh`. `dmesg` still works.
 
 ✅ **Checkpoint:** you can run `ls /` in your own system.
 
